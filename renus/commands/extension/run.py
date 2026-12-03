@@ -458,7 +458,7 @@ def install_all(
 ) -> bool:
     targets = installed if mode in ("update", "upgrade") else apps
     succeeded = True
-    for app, ver in targets.items():
+    for app, ver in list(targets.items()):
         result = download(
             app,
             "*" if mode in ("update", "upgrade") else ver,

@@ -312,7 +312,7 @@ class MongoDBAdapter(AsyncDatabaseAdapter):
                         column_name = field_meta.column_name
                         if column_name in doc and field_name not in doc:
                             doc[field_name] = doc.pop(column_name)
-                
+
                 if meta and getattr(meta, "fields", None):
                     decoded = self.dialect.decode_value(doc, meta)
                 else:

@@ -24,6 +24,7 @@ from bson.objectid import ObjectId
 import pytest
 from renus.datastructures.id import ID
 from renus.config import Config
+from renus.cache import Cache, DatabaseCache
 from renus.db import (
     Avg,
     Column,
@@ -515,6 +516,33 @@ async def test_create_schema_and_tables(kind):
     finally:
         await cleanup(db)
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ADAPTERS)
+async def test_database_cache_operations(kind, monkeypatch):
+    db = await database_for(kind)
+    monkeypatch.setitem(Config._cache, "app", SimpleNamespace(cacheDB=db))
+    Cache.clear_instances()
+    try:
+        cache = Cache(driver="database", prefix="conformance:")
+        assert isinstance(cache.backend, DatabaseCache)
+
+        await cache.put("payload", {"items": [1, 2]}, expire=30)
+        assert await cache.get("payload") == {"items": [1, 2]}
+        assert 0 < await cache.expire("payload") <= 30
+
+        assert await cache.increment("counter", 2) == 2
+        assert await cache.increment("counter", 3) == 5
+        assert await cache.get("counter") == 5
+
+        await cache.put("expired", "value", expire=0)
+        assert await cache.delete_expired() >= 1
+        assert await cache.get("expired", "missing") == "missing"
+        assert await cache.delete("payload") is True
+        assert await cache.get("payload") is None
+    finally:
+        Cache.clear_instances()
+        await cleanup(db)
 
 
 # ---------------------------------------------------------------------------

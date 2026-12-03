@@ -20,7 +20,7 @@ def _get_entry_model() -> type:
         from renus.db import DatabaseField, Field, Model
 
         class CacheEntry(Model):
-            key: str = Field(database=DatabaseField(primary_key=True, unique=True))
+            id: str = Field(database=DatabaseField(primary_key=True))
             value: bytes
             expires: float
 
@@ -85,7 +85,7 @@ class DatabaseCache(BaseCache):
         expires = _expiration(expire)
 
         updated = await repository.update(
-            model.key == key_id,
+            model.id == key_id,
             values={"value": blob, "expires": expires},
         )
         if updated:
@@ -94,10 +94,10 @@ class DatabaseCache(BaseCache):
         from renus.db import DuplicateKeyError
 
         try:
-            await repository.create(model(key=key_id, value=blob, expires=expires))
+            await repository.create(model(id=key_id, value=blob, expires=expires))
         except DuplicateKeyError:
             await repository.update(
-                model.key == key_id,
+                model.id == key_id,
                 values={"value": blob, "expires": expires},
             )
 
@@ -105,17 +105,17 @@ class DatabaseCache(BaseCache):
         await self._ensure_initialized()
         model = _get_entry_model()
         repository = self.database.repository(model)
-        key_id=self._id(key)
-        entry = await repository.query(model.key == key_id).first()
+        key_id = self._id(key)
+        entry = await repository.query(model.id == key_id).first()
         if entry is None:
             return default
         if entry.expires != -1 and entry.expires < time.time():
-            await repository.delete(model.key == key_id)
+            await repository.delete(model.id == key_id)
             return default
         try:
             return _signed_loads(entry.value)
         except ValueError:
-            await repository.delete(model.key == key_id)
+            await repository.delete(model.id == key_id)
             return default
 
     async def increment(self, key, value, expire: int | None = 60):
@@ -127,7 +127,7 @@ class DatabaseCache(BaseCache):
         new_value = value
 
         async with self.database.transaction():
-            entry = await repository.query(model.key == key_id).first()
+            entry = await repository.query(model.id == key_id).first()
             if entry is not None and (entry.expires == -1 or entry.expires >= time.time()):
                 try:
                     new_value = _signed_loads(entry.value) + value
@@ -135,7 +135,7 @@ class DatabaseCache(BaseCache):
                     new_value = value
 
             updated = await repository.update(
-                model.key == key_id,
+                model.id == key_id,
                 values={"value": _signed_dumps(new_value), "expires": expires},
             )
             if updated:
@@ -146,13 +146,13 @@ class DatabaseCache(BaseCache):
             try:
                 await repository.create(
                     model(
-                        key=key_id,
+                        id=key_id,
                         value=_signed_dumps(new_value),
                         expires=expires,
                     )
                 )
             except DuplicateKeyError:
-                entry = await repository.query(model.key == key_id).first()
+                entry = await repository.query(model.id == key_id).first()
                 if entry is None:
                     raise
                 try:
@@ -160,7 +160,7 @@ class DatabaseCache(BaseCache):
                 except ValueError:
                     new_value = value
                 await repository.update(
-                    model.key == key_id,
+                    model.id == key_id,
                     values={"value": _signed_dumps(new_value), "expires": expires},
                 )
         return new_value
@@ -169,8 +169,8 @@ class DatabaseCache(BaseCache):
         await self._ensure_initialized()
         model = _get_entry_model()
         repository = self.database.repository(model)
-        key_id=self._id(key)
-        entry = await repository.query(model.key == key_id).first()
+        key_id = self._id(key)
+        entry = await repository.query(model.id == key_id).first()
         if entry is None or entry.expires == -1:
             return -1
         return max(-1, int(entry.expires - time.time()))
@@ -179,12 +179,13 @@ class DatabaseCache(BaseCache):
         await self._ensure_initialized()
         model = _get_entry_model()
         repository = self.database.repository(model)
-        return await repository.delete(model.key == self._id(key)) > 0
+        return await repository.delete(model.id == self._id(key)) > 0
 
     async def delete_expired(self):
         await self._ensure_initialized()
         model = _get_entry_model()
         repository = self.database.repository(model)
-        return await repository.delete((model.expires != -1) , (model.expires < time.time()))
+        expired = (model.expires != -1) & (model.expires < time.time())
+        return await repository.delete(expired)
 
 
