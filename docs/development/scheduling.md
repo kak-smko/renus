@@ -123,32 +123,33 @@ By default `parallel=True` runs async jobs concurrently on the current event loo
 
 ### `job(key, func, parallel=True)`
 
-`job` runs a single job immediately. It records the run time in the persistent last-run cache, removes the job from the pending list, and serializes concurrent runs of the **same key** with a per-key lock. Different keys run concurrently.
+`job` is async and runs a single job immediately. It records the run time in the scheduler's JSON state file, removes the job from the pending list, and serializes concurrent runs of the **same key** with a per-key lock. Different keys run concurrently.
 
 ```python
-sched.job("ping", ping)  # on a background thread
-sched.job("ping", ping, parallel=False)  # inline, still locked by key
+await sched.job("ping", ping)  # start concurrently and return
+await sched.job("ping", ping, parallel=False)  # await completion, still locked by key
 ```
 
 ## Deduplication and persistence
 
-The scheduler tracks the last run time of every key and persists it to the cache backend under the `schedule_last_run` key (TTL 24 hours). This means:
+The scheduler tracks the last run time of every key in `storage/cache/schedule.json`. A `Schedule` instance loads this file during construction, so persisted timestamps are available to `do()` immediately. Updates are written atomically through a temporary file. This state is independent of the configured cache backend and does not expire automatically. This means:
 
 - A job that has never run is always due.
 - A job is due again only once `interval` (of its unit) has passed since its last run.
 - The first two checks inside `do` — due and time match — together decide registration.
 
 ```python
-sched = Schedule().every().minutes()
-sched.do("k", lambda: None)
-sched.run(parallel=False)
+async def run_once():
+    sched = Schedule().every().minutes()
+    sched.do("k", lambda: None)
+    await sched.run(parallel=False)
 
-# A fresh schedule with the same key won't re-run "k" until the interval elapses.
-sched2 = Schedule().every().minutes()
-sched2.do("k", lambda: None)  # not registered: still within the interval
+    # A fresh schedule with the same key won't re-run "k" until the interval elapses.
+    sched2 = Schedule().every().minutes()
+    sched2.do("k", lambda: None)  # not registered: still within the interval
 ```
 
-Because forensics and deduplication use the `Cache` behind the scenes, the schedule shares the configured cache backend with the rest of the app. See [Caching](/docs/development/caching.md).
+
 
 ## Threading and retry behavior
 

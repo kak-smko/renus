@@ -57,7 +57,8 @@ Renus does not enforce a single schema for config modules. The settings read by 
 | --- | --- | --- |
 | `debug` | `False` | `App.debug` |
 | `env` | `"local"` | `App.env` |
-| `cacheDriver` | `"file"` | Default cache backend (`file` or `redis`) |
+| `cacheDriver` | `"file"` | Default cache backend (`file`, `redis`, or `database`) |
+| `cacheDB` | unset | A `renus.db.Database` instance required when `cacheDriver = "database"` |
 | `cache_file_path` | `"storage/cache/cache.sqlite"` | File-cache database path |
 | `redis_host` | `"localhost"` | Redis cache host |
 | `redis_port` | `6379` | Redis cache port |

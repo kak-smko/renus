@@ -1,6 +1,6 @@
 # Caching
 
-Renus provides a small caching layer for storing values with a time-to-live (TTL). It supports two backends, **file** (an embedded SQLite database) and **redis**, both behind a common `Cache` facade.
+Renus provides an async caching layer for storing values with a time-to-live (TTL). It supports **file** (an embedded SQLite database), **redis**, and **database** backends behind a common `Cache` facade.
 
 Caching appears in two places in Renus:
 
@@ -38,27 +38,29 @@ The endpoint-level lookup happens inside `build_endpoint` in `renus/app/handlers
 
 ## Backends
 
-The default driver is `file`. You can select a driver with the `cacheDriver` config value or the `Cache(..., driver=...)` argument.
+The default driver is `file`. You can select a driver with the `cacheDriver` config value or the `Cache(..., driver=...)` argument. Available drivers are `file`, `redis`, and `database`.
 
 | Driver | Name | Notes |
 | ------ | ---- | ----- |
-| `file`  | `"file"`  | Embedded SQLite cache stored on disk. Bundled, no extra dependency. |
-| `redis` | `"redis"` | Redis-backed cache. Requires the optional `redis` package. |
+| `file`     | `"file"`     | Embedded SQLite cache stored on disk. Bundled, no extra dependency. |
+| `redis`    | `"redis"`    | Redis-backed cache. Requires the optional `redis` package. |
+| `database` | `"database"` | Stores cache entries through Renus `Database`. Requires `cacheDB` in `config.app`. |
 
 ## The `Cache` API
 
-Create a `Cache` instance and call `put` / `get`, or use the async variants when working inside an async handler:
+Cache operations are asynchronous. Await the regular method names in async code:
 
 ```python
 from renus.cache import Cache
 
 cache = Cache()
 
-# store for 60 seconds (default TTL)
-cache.put('greeting', 'hello')
+async def greet():
+    # Store for 60 seconds (default TTL).
+    await cache.put('greeting', 'hello')
 
-# read it back; returns default (None) if missing or expired
-greeting = cache.get('greeting', 'fallback')
+    # Returns the fallback if missing or expired.
+    return await cache.get('greeting', 'fallback')
 ```
 
 `Cache` resolves a backend once and caches the instance. `Cache(prefix, driver)` lets you namespace keys:
@@ -70,7 +72,7 @@ counts = Cache('billing:', 'redis') # same prefix, redis backend
 
 ### Methods
 
-All methods exist on `Cache` and delegate to the underlying backend. Async variants are available for each and run the operation off the event loop via `asyncio.to_thread`.
+All cache operations are async and delegate to the selected backend. The file and Redis backends offload their blocking storage operations; the database backend uses async database operations directly.
 
 | Method | Description |
 | ------ | ----------- |
@@ -81,8 +83,6 @@ All methods exist on `Cache` and delegate to the underlying backend. Async varia
 | `delete(key)` | Delete `key`; returns `True` if it existed. |
 | `delete_expired()` | Remove expired entries and return the number removed. A no-op on Redis. |
 
-Async variants: `aput`, `aget`, `aincrement`, `aexpire`, `adelete`, `adelete_expired`.
-
 ```python
 from renus.cache import Cache
 
@@ -90,13 +90,13 @@ cache = Cache()
 
 @app.get('/hits')
 async def hits():
-    total = await cache.aincrement('site:hits', 1)
+    total = await cache.increment('site:hits', 1)
     return JsonResponse({"visits": total})
 ```
 
 ### Selecting a driver
 
-Pass `driver="file"` or `driver="redis"` to `Cache`, or set the `cacheDriver` config key in the `app` config. See [Config](/docs/configuration/config.md) for how to set config values.
+Pass `driver="file"`, `driver="redis"`, or `driver="database"` to `Cache`, or set the `cacheDriver` config key in the `app` config. The database driver requires `cacheDB` to be a configured `renus.db.Database` instance. See [Config](/docs/configuration/config.md) for how to set config values.
 
 ```python
 from renus.cache import Cache
@@ -118,13 +118,13 @@ An unknown driver name raises `ValueError` listing the available drivers.
 
 ## Caching a function with `cache`
 
-`cache` decorates a function so its result is cached for a number of seconds:
+`cache` decorates an async function so its result is cached for a number of seconds:
 
 ```python
 from renus.cache import cache
 
 @cache(300)
-def expensive_lookup(product_id):
+async def expensive_lookup(product_id):
     ...  # computed once per 300 seconds
 ```
 
@@ -135,6 +135,20 @@ The cached key is derived from the function's file path, function name, and any 
 The `file` backend stores pickled values in a single SQLite table. It is safe to use across threads and uses WAL mode with `busy_timeout`. `increment` is atomic against concurrency using `BEGIN IMMEDIATE`, retrying briefly if the database is locked.
 
 Its database file path comes from the `cache_file_path` config value (default `storage/cache/cache.sqlite`).
+
+## The database backend
+
+The `database` backend uses the Renus async database API and requires a `Database` instance in `config.app` as `cacheDB`:
+
+```python
+# config/app.py
+from renus.db import Database, SQLiteAdapter
+
+cacheDriver = "database"
+cacheDB = Database(SQLiteAdapter({"database": "storage/cache/cache-db.sqlite"}))
+```
+
+The backend creates its `renus_cache_entries` table or collection when connected. The configured database instance is used directly, so coordinate its connection lifecycle if the application shares it with other components. If `cacheDB` is missing, selecting this driver raises `ConfigurationError`.
 
 ## The redis backend
 
