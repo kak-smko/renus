@@ -32,6 +32,7 @@ class PrivateResponse(Response):
         background:
             Optional task to run after the response is sent.
         """
+        self._private_token = get_random_string(50) if url is not None else None
         super().__init__(
             content=url, status_code=status_code, headers=headers, background=background
         )
@@ -40,8 +41,10 @@ class PrivateResponse(Response):
         """Render a tokenized private URL for ``content``."""
         if content is None:
             return b""
-        rnd = get_random_string(50)
-        Cache().put(rnd, "access to private")
-        content = f"/storage/private/{rnd}/{content}"
-        return content.encode(self.charset)
+        return f"/storage/private/{self._private_token}/{content}".encode(self.charset)
+
+    async def __call__(self, request, scope, receive, send) -> None:
+        if self._private_token is not None:
+            await Cache().put(self._private_token, "access to private")
+        await super().__call__(request, scope, receive, send)
 

@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import json
 import threading
 import time
 from unittest.mock import patch
@@ -23,17 +24,21 @@ class _FakeCache:
     def __init__(self):
         self.store = {}
 
-    def get(self, key, default=None):
+    async def get(self, key, default=None):
         return self.store.get(key, default)
 
-    def put(self, key, value, expire=60):
+    async def put(self, key, value, expire=60):
         self.store[key] = value
 
 @pytest.fixture(autouse=True)
-def cache():
+def cache(tmp_path, monkeypatch):
+    from renus.schedule import schedule as schedule_module
+
     fake = _FakeCache()
+    monkeypatch.setattr(
+        schedule_module, "_LAST_RUN_PATH", tmp_path / "schedule.json"
+    )
     with (
-        patch("renus.schedule.schedule.Cache", lambda: fake),
         patch("renus.schedule.schedule.Log") as schedule_log,
         patch("renus.schedule.runner.Log") as runner_log,
     ):
@@ -243,19 +248,24 @@ class TestSchedule:
         sched._job_list["k"]()
         assert seen == [((1, 2), {"c": 3})]
 
-    def test_job_runs_and_pops(self):
+    @pytest.mark.asyncio
+    async def test_job_runs_and_pops(self):
         calls = []
         sched = Schedule().every().minutes()
         sched.do("k", lambda: calls.append(1))
-        sched.job("k", lambda: calls.append(1), parallel=False)
+        await sched.job("k", lambda: calls.append(1), parallel=False)
         assert calls == [1]
         assert "k" not in sched._job_list
 
-    def test_job_persists_last_run(self, cache):
+    @pytest.mark.asyncio
+    async def test_job_persists_last_run(self, cache):
+        from renus.schedule import schedule as schedule_module
+
         sched = Schedule().every().minutes()
         sched.do("k", lambda: None)
-        sched.job("k", lambda: None, parallel=False)
-        assert cache.store["schedule_last_run"]["k"]
+        await sched.job("k", lambda: None, parallel=False)
+        saved = json.loads(schedule_module._LAST_RUN_PATH.read_text())
+        assert saved["k"]
         assert "k" not in sched._job_list
 
     def test_last_run_uses_utc_and_becomes_due_after_interval(self):
@@ -271,14 +281,18 @@ class TestSchedule:
         next_schedule.do("k", lambda: None)
         assert "k" in next_schedule._job_list
 
-    def test_last_run_prevents_reregister(self):
+    @pytest.mark.asyncio
+    async def test_last_run_prevents_reregister(self, cache):
         sched = Schedule().every().minutes()
         sched.do("k", lambda: None)
-        sched.job("k", lambda: None, parallel=False)
+        await sched.job("k", lambda: None, parallel=False)
 
+        calls = []
         sched2 = Schedule().every().minutes()
-        sched2.do("k", lambda: None)
-        assert "k" not in sched2._job_list
+        sched2.do("k", lambda: calls.append("ran"))
+        await sched2.run(parallel=False)
+        assert calls == []
+        assert sched2._job_list == {}
 
     def test_run_executes_all_and_clears(self):
         calls = []
@@ -297,7 +311,7 @@ class TestSchedule:
         assert event.is_set()
         assert sched._job_list == {}
 
-    def test_same_key_runs_never_overlap(self):
+    def test_same_key_runs_never_overlap(self, cache):
         sched = Schedule().every().minutes()
         active = {"now": 0, "max": 0, "done": 0}
         entered = threading.Event()
@@ -316,6 +330,10 @@ class TestSchedule:
             first = asyncio.create_task(sched.run(parallel=True))
             assert await asyncio.to_thread(entered.wait, 2)
 
+            from renus.schedule import schedule as schedule_module
+
+            schedule_module._LAST_RUN_PATH.write_text("{}")
+            sched._last_run.clear()
             sched._job_list["k"] = slow
             second = asyncio.create_task(sched.run(parallel=True))
             await asyncio.sleep(0.05)
@@ -409,12 +427,13 @@ class TestSchedule:
         asyncio.run(run_jobs())
         assert entered == {"a", "b"}
 
-    def test_job_failure_logs_and_pops(self, cache):
+    @pytest.mark.asyncio
+    async def test_job_failure_logs_and_pops(self, cache):
         def boom():
             raise RuntimeError("x")
 
         sched = Schedule().seconds()
         sched._job_list["k"] = boom
-        sched.job("k", boom, parallel=False)
+        await sched.job("k", boom, parallel=False)
         assert "k" not in sched._job_list
         cache.schedule_log().error.assert_called_once()

@@ -4,6 +4,7 @@ import asyncio
 import threading
 import time
 import uuid
+from typing import Any
 
 from renus.cache.base import BaseCache
 from renus.cache.signing import dumps as _signed_dumps
@@ -16,18 +17,11 @@ try:
 except ImportError:
     _redis_lib = None
 
-class RedisCache(BaseCache):
 
+class RedisCache(BaseCache):
     driver = "redis"
 
     def __init__(self, prefix: str = "") -> None:
-        """Initialize the Redis cache backend.
-
-        Parameters
-        ----------
-        prefix:
-            Optional key prefix namespacing this cache instance.
-        """
         super().__init__(prefix)
         if _redis_lib is None:
             raise RuntimeError(
@@ -36,15 +30,13 @@ class RedisCache(BaseCache):
             )
         self._rd = _get_client()
 
-    async def connect(self):
-        """Validate the Redis connection during application startup."""
+    async def connect(self) -> RedisCache:
         if self._rd is None:
             self._rd = _get_client()
         await asyncio.to_thread(self._rd.ping)
         return self
 
-    async def disconnect(self):
-        """Release the shared Redis connection pool."""
+    async def disconnect(self) -> None:
         disconnect = getattr(self._rd, "close", None)
         if disconnect is not None:
             await asyncio.to_thread(disconnect)
@@ -62,36 +54,33 @@ class RedisCache(BaseCache):
             self._rd = _get_client()
         return self._rd
 
-    def put(self, key, value, expire: int = 60):
-        """Store ``value`` under ``key`` with a TTL of ``expire`` seconds."""
+    async def put(self, key: Any, value: Any, expire: int | None = 60) -> None:
         client = self._client()
         rid = self._id(key)
         blob = _signed_dumps(value)
         if expire is None or expire < 0:
-            client.set(rid, blob)
+            await asyncio.to_thread(client.set, rid, blob)
         else:
-            client.set(rid, blob, ex=expire)
+            await asyncio.to_thread(client.set, rid, blob, ex=expire)
 
-    def get(self, key, default=None):
-        """Return the value for ``key``, or ``default`` if missing."""
+    async def get(self, key: Any, default: Any = None) -> Any:
         client = self._client()
         rid = self._id(key)
-        raw = client.get(rid)
+        raw = await asyncio.to_thread(client.get, rid)
         if raw is None:
             return default
         try:
             return _signed_loads(raw)
         except ValueError:
-            self.delete(key)
+            await self.delete(key)
             return default
 
-    def increment(self, key, value, expire: int = 60):
-        """Add ``value`` to the existing value and return the new total."""
-        client = self._client()
+    async def increment(self, key: Any, value: Any, expire: int | None = 60) -> Any:
         rid = self._id(key)
-        token = self._acquire_lock(rid)
+        token = await self._acquire_lock(rid)
         try:
-            raw = client.get(rid)
+            client = self._client()
+            raw = await asyncio.to_thread(client.get, rid)
             if raw is None:
                 new = value
             else:
@@ -101,53 +90,57 @@ class RedisCache(BaseCache):
                     new = value
             blob = _signed_dumps(new)
             if expire is None or expire < 0:
-                client.set(rid, blob)
+                await asyncio.to_thread(client.set, rid, blob)
             else:
-                client.set(rid, blob, ex=expire)
+                await asyncio.to_thread(client.set, rid, blob, ex=expire)
             return new
         finally:
-            self._release_lock(rid, token)
+            await self._release_lock(rid, token)
 
-    def _acquire_lock(self, key: str, ttl_ms: int = 10000, timeout: float = 10.0):
+    async def _acquire_lock(
+        self, key: str, ttl_ms: int = 10000, timeout: float = 10.0
+    ) -> str:
         lock_key = f"{key}:lock"
         token = uuid.uuid4().hex
         deadline = time.time() + timeout
         while time.time() < deadline:
-            acquired = self._client().set(lock_key, token, nx=True, px=ttl_ms)
+            acquired = await asyncio.to_thread(
+                self._client().set, lock_key, token, nx=True, px=ttl_ms
+            )
             if acquired:
                 return token
-            time.sleep(0.01)
+            await asyncio.sleep(0.01)
         raise TimeoutError(f"Could not acquire cache lock for key {key!r}")
 
-    def _release_lock(self, key: str, token: str) -> None:
+    async def _release_lock(self, key: str, token: str) -> None:
         lock_key = f"{key}:lock"
         client = self._client()
-        if client.get(lock_key) == token:
-            client.delete(lock_key)
+        current = await asyncio.to_thread(client.get, lock_key)
+        if current == token.encode() or current == token:
+            await asyncio.to_thread(client.delete, lock_key)
 
-    def expire(self, key, default=None):
-        """Return remaining TTL (seconds) for ``key``; ``-1`` if none."""
-        ttl = self._client().ttl(self._id(key))
+    async def expire(self, key: Any, default: Any = None) -> int:
+        ttl = await asyncio.to_thread(self._client().ttl, self._id(key))
         return -1 if ttl is None or ttl < 0 else ttl
 
-    def delete(self, key):
-        """Delete ``key`` and return ``True`` if it existed."""
-        return self._client().delete(self._id(key))
+    async def delete(self, key: Any) -> bool:
+        return bool(await asyncio.to_thread(self._client().delete, self._id(key)))
 
-    def delete_expired(self):
-        """No-op for Redis: expired keys are handled by Redis TTL."""
-
+    async def delete_expired(self) -> int:
+        """Redis expires keys automatically."""
         return 0
+
 
 _pool = None
 _pool_lock = threading.RLock()
+
 
 def _get_client():
     global _pool
     conf = Config("app")
     with _pool_lock:
         if _pool is None:
-            kwargs: dict = {
+            kwargs: dict[str, Any] = {
                 "host": conf.get("redis_host", "localhost"),
                 "port": conf.get("redis_port", 6379),
                 "db": conf.get("redis_db", 0),

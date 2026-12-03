@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import pickle
@@ -167,9 +168,10 @@ class TestSignatureVerification:
     without the signing key: bit flips, truncation, magic/Header stripping,
     and cross-key replay."""
 
-    def test_signature_region_tamper_is_rejected_and_purged(self):
+    @pytest.mark.asyncio
+    async def test_signature_region_tamper_is_rejected_and_purged(self):
         fc = FileCache()
-        fc.put("k", {"a": 1}, expire=60)
+        await fc.put("k", {"a": 1}, expire=60)
         value, expires = _db_row(fc, "k")
         blob = bytearray(value)
         blob[10] ^= 0xFF  # inside the HMAC signature (bytes 5..37)
@@ -178,12 +180,13 @@ class TestSignatureVerification:
         )
         fc._connection().commit()
 
-        assert fc.get("k") is None
+        assert await fc.get("k") is None
         assert _db_row(fc, "k") is None  # purged, not replayed forever
 
-    def test_zeroed_signature_is_rejected(self):
+    @pytest.mark.asyncio
+    async def test_zeroed_signature_is_rejected(self):
         fc = FileCache()
-        fc.put("k", "v", expire=60)
+        await fc.put("k", "v", expire=60)
         value, _ = _db_row(fc, "k")
         blob = signing_module._MAGIC + b"\x00" * 32 + value[37:]
         fc._connection().execute(
@@ -191,22 +194,24 @@ class TestSignatureVerification:
         )
         fc._connection().commit()
 
-        assert fc.get("k") is None
+        assert await fc.get("k") is None
 
-    def test_truncated_blob_is_rejected_without_raising(self):
+    @pytest.mark.asyncio
+    async def test_truncated_blob_is_rejected_without_raising(self):
         fc = FileCache()
-        fc.put("k", "v", expire=60)
+        await fc.put("k", "v", expire=60)
         fc._connection().execute(
             "UPDATE entries SET value=? WHERE key=?",
             (signing_module._MAGIC + b"\x00" * 10, fc._id("k")),
         )
         fc._connection().commit()
 
-        assert fc.get("k") is None
+        assert await fc.get("k") is None
 
-    def test_wrong_magic_is_rejected(self):
+    @pytest.mark.asyncio
+    async def test_wrong_magic_is_rejected(self):
         fc = FileCache()
-        fc.put("k", "v", expire=60)
+        await fc.put("k", "v", expire=60)
         value, _ = _db_row(fc, "k")
         blob = b"XRNS1" + value[5:]
         fc._connection().execute(
@@ -214,18 +219,19 @@ class TestSignatureVerification:
         )
         fc._connection().commit()
 
-        assert fc.get("k") is None
+        assert await fc.get("k") is None
 
-    def test_valid_pickle_without_signature_is_rejected(self):
+    @pytest.mark.asyncio
+    async def test_valid_pickle_without_signature_is_rejected(self):
         fc = FileCache()
-        fc.put("k", "v", expire=60)
+        await fc.put("k", "v", expire=60)
         fc._connection().execute(
             "UPDATE entries SET value=? WHERE key=?",
             (pickle.dumps({"role": "admin"}), fc._id("k")),
         )
         fc._connection().commit()
 
-        assert fc.get("k") is None
+        assert await fc.get("k") is None
 
     def test_loads_rejects_non_bytes_blobs(self):
         with pytest.raises(ValueError):
@@ -233,31 +239,33 @@ class TestSignatureVerification:
         with pytest.raises(ValueError):
             signing_module.loads(None)
 
-    def test_entry_written_under_old_key_is_rejected_after_rotation(self, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_entry_written_under_old_key_is_rejected_after_rotation(self, monkeypatch):
         # Written while "key-one" was configured...
         _patch_config(monkeypatch, key="key-one")
         monkeypatch.setattr(signing_module, "_key", None)
         writer = FileCache()
-        writer.put("k", "v", expire=60)
-        assert writer.get("k") == "v"
+        await writer.put("k", "v", expire=60)
+        assert await writer.get("k") == "v"
 
         # ...then the secret rotates (process restart simulated by reset).
         _patch_config(monkeypatch, key="key-two")
         monkeypatch.setattr(signing_module, "_key", None)
         reader = FileCache()
 
-        assert reader.get("k") is None
+        assert await reader.get("k") is None
         assert _db_row(reader, "k") is None
 
-    def test_tampered_redis_entry_is_rejected_and_purged(self, redis_cache):
-        redis_cache.put("k", {"a": 1}, expire=60)
+    @pytest.mark.asyncio
+    async def test_tampered_redis_entry_is_rejected_and_purged(self, redis_cache):
+        await redis_cache.put("k", {"a": 1}, expire=60)
         rid = redis_cache._id("k")
         entry = redis_cache._rd.data[rid]
         blob = bytearray(entry[0] if isinstance(entry, tuple) else entry)
         blob[7] ^= 0xFF  # signature region
         redis_cache._rd.data[rid] = bytes(blob)
 
-        assert redis_cache.get("k") is None
+        assert await redis_cache.get("k") is None
         assert rid not in redis_cache._rd.data
 
 
@@ -266,7 +274,8 @@ class TestConfiguredSecretProtectsStorage:
     blobs forged under the public default are refused (and purged) by both
     drivers."""
 
-    def test_default_key_forgery_rejected_when_strong_secret_configured(
+    @pytest.mark.asyncio
+    async def test_default_key_forgery_rejected_when_strong_secret_configured(
         self, monkeypatch
     ):
         blob = _forge_blob({"role": "admin"})  # signed with public "123"
@@ -275,16 +284,17 @@ class TestConfiguredSecretProtectsStorage:
         monkeypatch.setattr(signing_module, "_key", None)
 
         fc = FileCache()
-        fc.put("k", "v", expire=60)
+        await fc.put("k", "v", expire=60)
         fc._connection().execute(
             "UPDATE entries SET value=? WHERE key=?", (blob, fc._id("k"))
         )
         fc._connection().commit()
 
-        assert fc.get("k") is None
+        assert await fc.get("k") is None
         assert _db_row(fc, "k") is None
 
-    def test_default_key_forgery_rejected_on_redis_with_strong_secret(
+    @pytest.mark.asyncio
+    async def test_default_key_forgery_rejected_on_redis_with_strong_secret(
         self, redis_cache, monkeypatch
     ):
         blob = _forge_blob({"role": "admin"})
@@ -293,11 +303,11 @@ class TestConfiguredSecretProtectsStorage:
         monkeypatch.setattr(signing_module, "_key", None)
         redis_cache._key = None
 
-        redis_cache.put("k", "v", expire=60)
+        await redis_cache.put("k", "v", expire=60)
         rid = redis_cache._id("k")
         redis_cache._rd.data[rid] = (blob, 60)
 
-        assert redis_cache.get("k") is None
+        assert await redis_cache.get("k") is None
         assert rid not in redis_cache._rd.data
 
     def test_strong_secret_entries_do_not_verify_under_default_key(self, monkeypatch):

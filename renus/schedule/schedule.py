@@ -2,20 +2,59 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from renus.cache import Cache
 from renus.log import Log
 
 from .matcher import is_due, matches
 from .runner import run_with_retry, run_with_retry_async
 from .state import Spec
 
-_LAST_RUN_KEY: str = "schedule_last_run"
-_LAST_RUN_TTL: int = 30*24 * 60 * 60
+_LAST_RUN_PATH = Path("storage/cache/schedule.json")
+_LAST_RUN_LOCK = threading.RLock()
+
+
+def _load_last_runs() -> dict[str, datetime]:
+    with _LAST_RUN_LOCK:
+        try:
+            raw = json.loads(_LAST_RUN_PATH.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    if not isinstance(raw, dict):
+        return {}
+
+    last_runs = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        try:
+            last_runs[key] = datetime.fromisoformat(value)
+        except ValueError:
+            continue
+    return last_runs
+
+
+def _save_last_runs(last_runs: dict[str, datetime]) -> None:
+    with _LAST_RUN_LOCK:
+        _LAST_RUN_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            key: value.isoformat()
+            for key, value in last_runs.items()
+            if isinstance(value, datetime)
+        }
+        temporary_path = _LAST_RUN_PATH.with_suffix(".json.tmp")
+        temporary_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary_path.replace(_LAST_RUN_PATH)
+
 
 class Schedule:
     """A fluent builder for defining and running scheduled jobs."""
@@ -24,7 +63,7 @@ class Schedule:
         """Initialize a schedule with a fresh spec and no registered jobs."""
         self._spec = Spec()
         self._job_list: dict[str, Callable[[], Any]] = {}
-        self._last_run: dict = Cache().get(_LAST_RUN_KEY, {})
+        self._last_run: dict[str, datetime] = _load_last_runs()
         self._locks: dict[str, threading.Lock] = {}
         self._timezone = UTC
         self._timedelta = timedelta
@@ -110,24 +149,28 @@ class Schedule:
         ):
             self._job_list[key] = job_func
 
-    def job(
+    async def job(
         self,
         key: str,
         func: Callable[[], Any],
         parallel: bool = True,
     ) -> None:
-        """Execute the job for ``key`` now, waiting for any running instance."""
+        """Persist the run time and execute the job for ``key``."""
         now = datetime.now(self._timezone)
         self._last_run[key] = now
-        Cache().put(_LAST_RUN_KEY, self._last_run, _LAST_RUN_TTL)
+        await asyncio.to_thread(_save_last_runs,self._last_run)
         self._job_list.pop(key, None)
         lock = self._locks.setdefault(key, threading.Lock())
         if parallel:
-            threading.Thread(
-                target=self._run_job, args=(key, func, self._spec.max_try, now, lock)
-            ).start()
+            asyncio.create_task(
+                self._run_job_async(
+                    key, func, self._spec.max_try, now, lock, parallel=True
+                )
+            )
         else:
-            self._run_job(key, func, self._spec.max_try, now, lock)
+            await self._run_job_async(
+                key, func, self._spec.max_try, now, lock, parallel=False
+            )
 
     def _run_job(
         self,
@@ -164,12 +207,20 @@ class Schedule:
 
     async def run(self, parallel: bool = True) -> None:
         """Execute all registered jobs and wait for them to finish."""
-        jobs = list(self._job_list.items())
+
+        now = datetime.now(self._timezone)
+        local_now = now + self._timedelta
+        jobs = [
+            (key, func)
+            for key, func in self._job_list.items()
+            if is_due(key, self._last_run, now, self._spec)
+            and matches(self._spec, local_now)
+        ]
+        self._job_list.clear()
         for key, _ in jobs:
-            now = datetime.now(self._timezone)
             self._last_run[key] = now
-            Cache().put(_LAST_RUN_KEY, self._last_run, _LAST_RUN_TTL)
-            self._job_list.pop(key, None)
+        if jobs:
+            await asyncio.to_thread(_save_last_runs,self._last_run)
 
         async def execute(key: str, func: Callable[[], Any]) -> None:
             now = datetime.now(self._timezone)

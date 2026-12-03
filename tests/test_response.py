@@ -2,7 +2,7 @@ import asyncio
 import gzip
 import json
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -289,15 +289,19 @@ class TestFileResponse:
         assert gzip.decompress(_concat_bodies(messages)) == data
 
 class TestPrivateResponse:
-    def test_renders_tokenised_path_and_puts_cache(self):
-        with patch("renus.response.private.Cache.put") as put_mock, \
-                patch("renus.response.private.get_random_string") as rnd:
+    @pytest.mark.asyncio
+    async def test_renders_tokenised_path_and_puts_cache(self):
+        with (
+            patch("renus.response.private.Cache.put", new_callable=AsyncMock) as put_mock,
+            patch("renus.response.private.get_random_string") as rnd,
+        ):
             rnd.return_value = "tok" * 16 + "a" * 2
             response = PrivateResponse("secret.pdf")
+            await _send(response)
 
         assert response.media_type == "text/plain"
         assert response.body.decode() == f"/storage/private/{'tok'*16 + 'a'*2}/secret.pdf"
-        put_mock.assert_called_once()
+        put_mock.assert_awaited_once()
 
 class TestStatus:
     def test_constants(self):

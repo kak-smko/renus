@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -335,27 +335,34 @@ class TestErrorResponseInfoLeak:
 
 class TestPrivateTokenHygiene:
 
-    def test_tokens_are_unique_per_response(self):
-        with patch("renus.response.private.Cache.put"):
-            first = PrivateResponse("a.pdf").body
-            second = PrivateResponse("a.pdf").body
+    @pytest.mark.asyncio
+    async def test_tokens_are_unique_per_response(self):
+        with patch("renus.response.private.Cache.put", new_callable=AsyncMock):
+            first = PrivateResponse("a.pdf")
+            second = PrivateResponse("a.pdf")
+            await _send(first)
+            await _send(second)
 
-        assert first != second
+        assert first.body != second.body
 
-    def test_token_is_long_random_alphabet_only(self):
-        with patch("renus.response.private.Cache.put"):
-            body = PrivateResponse("secret.pdf").body.decode()
+    @pytest.mark.asyncio
+    async def test_token_is_long_random_alphabet_only(self):
+        with patch("renus.response.private.Cache.put", new_callable=AsyncMock):
+            response = PrivateResponse("secret.pdf")
+            await _send(response)
+            body = response.body.decode()
 
         import re
 
         match = re.fullmatch(r"/storage/private/([A-Za-z]{50})/secret\.pdf", body)
         assert match is not None, body
 
-    def test_token_segment_cannot_be_influenced_by_content(self):
-        # The random prefix must always come from the CSPRNG; the caller
-        # content only lands after it.
-        with patch("renus.response.private.Cache.put"):
-            body = PrivateResponse("../../etc/passwd").body.decode()
+    @pytest.mark.asyncio
+    async def test_token_segment_cannot_be_influenced_by_content(self):
+        with patch("renus.response.private.Cache.put", new_callable=AsyncMock):
+            response = PrivateResponse("../../etc/passwd")
+            await _send(response)
+            body = response.body.decode()
 
         assert body.startswith("/storage/private/")
         assert "../" not in body.split("/storage/private/", 1)[1].split("/", 1)[0]

@@ -40,12 +40,13 @@ def build_endpoint(res, method, request):
 
     async def cached(**kwargs):
 
-        c = Cache().get(request.path, None)
+        cache = Cache()
+        c = await cache.get(request.path, None)
         if c is not None:
             c.raw_headers.append((b"r-cache", b"ok"))
             return c
         r = await dispatch(**kwargs)
-        Cache().put(request.path, r, res["cache"])
+        await cache.put(request.path, r, res["cache"])
         return r
 
     return cached
