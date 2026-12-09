@@ -179,6 +179,23 @@ class TestCreateProject:
         assert '@app.get("/items")' in main
         assert '@app.get("/items/{id}")' in main
         assert 'from webapi.' not in main
+        assert "id: str = Field(database=DatabaseField(primary_key=True))" in main
+        assert not (tmp_path / "webapi" / "config").exists()
+
+    def test_generate_api_mongodb_uses_object_id_config(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        assert create_run(["mongoapi", "api", "mongodb"]) == 0
+
+        project_root = tmp_path / "mongoapi"
+        main = (project_root / "main.py").read_text()
+        database_config = (project_root / "config" / "database.py").read_text()
+
+        assert "from renus.datastructures import ID" in main
+        assert "id: ID = Field(" in main
+        assert "default_factory=ID" in main
+        assert "from bson import ObjectId" in database_config
+        assert "ID = ObjectId" in database_config
+        assert (project_root / "config" / "__init__.py").exists()
 
     def test_generate_none_has_no_database(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -241,15 +258,23 @@ class TestCreateProject:
         assert fetched["repo"] == create_module.MVP_REPO_URL
 
     @pytest.mark.parametrize("database", ["sqlite", "mongodb", "mysql"])
-    def test_mvp_leaves_fetched_project_unchanged_for_any_database(
+    def test_mvp_updates_adapter_and_identity_for_selected_database(
         self, tmp_path, monkeypatch, database
     ):
         monkeypatch.chdir(tmp_path)
+        original_config = (
+            "from renus.db import MongoDBAdapter\n\n"
+            "adapter= MongoDBAdapter({\n"
+            '    "uri": "mongodb://127.0.0.1:27017",\n'
+            '    "database" : "codenus_test"\n'
+            "})\n\n"
+            "ID=int\n"
+        )
 
         def fake_fetch(dest, repo=create_module.MVP_REPO_URL, branch=create_module.MVP_REPO_BRANCH):
             Path(dest).mkdir(parents=True, exist_ok=True)
             Path(dest, "config").mkdir()
-            Path(dest, "config", "database.py").write_text("fetched config\n")
+            Path(dest, "config", "database.py").write_text(original_config)
             Path(dest, "requirements.txt").write_text("renus[server]\nPillow\n")
             return True
 
@@ -257,7 +282,19 @@ class TestCreateProject:
         assert create_run([f"starter_{database}", "mvp", database]) == 0
 
         project = tmp_path / f"starter_{database}"
-        assert (project / "config" / "database.py").read_text() == "fetched config\n"
+        database_config = (project / "config" / "database.py").read_text()
+        if database == "mongodb":
+            assert '"uri": "mongodb://127.0.0.1:27017"' in database_config
+            assert '"database" : "codenus_test"' in database_config
+            assert database_config.count("ID = ObjectId") == 1
+            assert "from bson import ObjectId" in database_config
+        elif database == "mysql":
+            assert "MySQLAdapter" in database_config
+            assert "ID = int" in database_config
+        else:
+            assert "SQLiteAdapter" in database_config
+            assert "ID = int" in database_config
+        assert (project / "config" / "__init__.py").exists()
         assert (project / "requirements.txt").read_text() == "renus[server]\nPillow\n"
 
     def test_database_less_mvp_is_accepted(self, tmp_path, monkeypatch):

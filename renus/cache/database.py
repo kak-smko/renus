@@ -32,13 +32,11 @@ def _get_entry_model() -> type:
 
 
 def _get_database() -> Any:
-    from renus.db import ConfigurationError, Database
+    from renus.db import Database
 
     configured = Config("app").get("cacheDB")
     if configured is None:
-        raise ConfigurationError(
-            "Database cache driver requires 'cacheDB' to be configured in Config('app')"
-        )
+        return Database()
     if not isinstance(configured, Database):
         raise TypeError("Config('app').cacheDB must be a renus.db.Database instance")
     return configured

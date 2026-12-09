@@ -147,11 +147,11 @@ import os
 from renus.app import App
 from renus.db import Database, DatabaseField, Field, Model
 from renus.response import JsonResponse
-
+{identity_import}
 class Item(Model):
     """A portable domain model (validation + persistence)."""
 
-    id: str = Field(database=DatabaseField(primary_key=True))
+    {item_id_field}
     name: str = Field(max_len=120)
     payload: dict | None = None
 
@@ -295,17 +295,73 @@ def generate_api(root: str, name: str, pkg: str, database: str) -> bool:
         _write(os.path.join(root, "main.py"), NODB_MAIN_TEMPLATE.format(pkg=pkg))
         return True
 
+    identity_import = ""
+    item_id_field = "id: str = Field(database=DatabaseField(primary_key=True))"
+    if database == "mongodb":
+        identity_import = "from renus.datastructures import ID\n"
+        item_id_field = (
+            "id: ID = Field(\n"
+            "        default_factory=ID,\n"
+            "        database=DatabaseField(primary_key=True, generated=True),\n"
+            "    )"
+        )
+        _write(os.path.join(root, "config", "__init__.py"), "")
+        _write(
+            os.path.join(root, "config", "database.py"),
+            MONGODB_IDENTITY_CONFIG,
+        )
+
     _write(
         os.path.join(root, "main.py"),
         MAIN_TEMPLATE.format(
             pkg=pkg,
             adapter_body=ADAPTER_BODIES[database].replace("{pkg}", pkg),
+            identity_import=identity_import,
+            item_id_field=item_id_field,
         ),
     )
     return True
 
 MVP_REPO_URL = "https://github.com/kak-smko/codenus"
 MVP_REPO_BRANCH = "master"
+MONGODB_IDENTITY_CONFIG = "from bson import ObjectId\n\nID = ObjectId\n"
+
+DATABASE_CONFIG_TEMPLATES = {
+    "mongodb": '''import os
+
+from bson import ObjectId
+from renus.db import MongoDBAdapter
+
+adapter = MongoDBAdapter({{
+    "uri": os.environ.get("RENUS_MONGO_URI", "mongodb://127.0.0.1:27017"),
+    "database": os.environ.get("RENUS_MONGO_DB", "{pkg}"),
+}})
+
+ID = ObjectId
+''',
+    "mysql": '''import os
+
+from renus.db import MySQLAdapter
+
+adapter = MySQLAdapter({{
+    "host": os.environ.get("RENUS_MYSQL_HOST", "localhost"),
+    "port": int(os.environ.get("RENUS_MYSQL_PORT", "3306")),
+    "username": os.environ.get("RENUS_MYSQL_USER", "root"),
+    "password": os.environ.get("RENUS_MYSQL_PASSWORD", ""),
+    "database": os.environ.get("RENUS_MYSQL_DB", "{pkg}"),
+}})
+
+ID = int
+''',
+    "sqlite": '''import os
+
+from renus.db import SQLiteAdapter
+
+adapter = SQLiteAdapter({{"database": os.path.join(".", "{pkg}.db")}})
+
+ID = int
+''',
+}
 
 def _archive_url(repo: str = MVP_REPO_URL, branch: str = MVP_REPO_BRANCH) -> str:
     slug = repo.rstrip("/").removesuffix(".git")
@@ -382,10 +438,47 @@ def fetch_project(
     shutil.rmtree(dest, ignore_errors=True)
     return download_project(repo, dest, branch)
 
+def _configure_database(root: str, database: str, pkg: str) -> None:
+    """Select the fetched project's adapter and matching identity type."""
+    config_dir = os.path.join(root, "config")
+    config_path = os.path.join(config_dir, "database.py")
+    os.makedirs(config_dir, exist_ok=True)
+
+    try:
+        existing = Path(config_path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        existing = ""
+
+    if database == "mongodb" and re.search(r"\bMongoDBAdapter\s*\(", existing):
+        lines = [
+            line for line in existing.splitlines()
+            if not re.match(r"^\s*ID\s*=", line)
+        ]
+        if not re.search(r"(?m)^from bson import ObjectId\s*$", existing):
+            future_import = re.search(r"(?m)^from __future__ import .*?$", existing)
+            insert_at = future_import.end() + 1 if future_import else 0
+            lines.insert(insert_at, "from bson import ObjectId")
+        lines.extend(["", "ID = ObjectId"])
+        content = "\n".join(lines) + "\n"
+    else:
+        content = DATABASE_CONFIG_TEMPLATES[database].format(pkg=pkg)
+
+    _write(config_path, content)
+    init_path = os.path.join(config_dir, "__init__.py")
+    if not os.path.exists(init_path):
+        _write(init_path, "")
+
+
 def generate_mvp(root: str, name: str, pkg: str, database: str) -> bool:
     """Scaffold an MVP project by fetching it into the root directory."""
     Terminal.cyan.print(f"Fetching MVP project from {MVP_REPO_URL}...")
     if fetch_project(root):
+        if database in DATABASE_CONFIG_TEMPLATES:
+            try:
+                _configure_database(root, database, pkg)
+            except OSError as exc:
+                Terminal.red.print(f"Error: could not configure {database} database: {exc}")
+                return False
         return True
 
     Terminal.red.print(f"Error: could not fetch the MVP project from {MVP_REPO_URL}.")
