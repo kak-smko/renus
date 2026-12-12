@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from datetime import datetime
+from decimal import Decimal
+
 import pytest
 
 from renus.db import (
@@ -28,6 +31,7 @@ from renus.db.sql import (
     SQLMutationCompiler
 )
 from renus.db.sqlite.dialect import  SQLiteDialect
+from renus.db.core.backup import dump_rows
 
 
 class GeoAddress(Model):
@@ -62,6 +66,58 @@ class Project(Model):
     id: int = Field(database=DatabaseField(primary_key=True, generated=True))
     code: str = Field(database=DatabaseField(unique=True))
     budget: float = 0.0
+
+@pytest.mark.asyncio
+async def test_sql_restore_encodes_values_loaded_from_backup(tmp_path):
+    adapter = SQLiteAdapter({"database": ":memory:"})
+    await adapter.connect()
+    await adapter.execute_mutation(
+        SQLCompiled(
+            'CREATE TABLE "backup_values" '
+            '("amount" TEXT, "created_at" TEXT, "payload" TEXT, "data" BLOB);',
+            (),
+        )
+    )
+
+    backup_file = tmp_path / "backup_values.json"
+    backup_file.write_text(
+        dump_rows(
+            [
+                {
+                    "amount": Decimal("12.50"),
+                    "created_at": datetime(2026, 1, 2, 3, 4, 5),
+                    "payload": {"active": True},
+                    "data": b"\x00data",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    insert_params = []
+    execute_mutation = adapter.execute_mutation
+
+    async def capture_insert_params(compiled):
+        if compiled.sql.startswith("INSERT INTO"):
+            insert_params.append(compiled.params)
+        return await execute_mutation(compiled)
+
+    adapter.execute_mutation = capture_insert_params
+    assert await adapter.restore(path=str(tmp_path)) == {"backup_values": 1}
+    assert insert_params == [
+        ("12.50", "2026-01-02T03:04:05", '{"active": true}', b"\x00data")
+    ]
+    rows = await adapter.raw_sql('SELECT * FROM "backup_values";')
+    assert rows == [
+        {
+            "amount": "12.50",
+            "created_at": "2026-01-02T03:04:05",
+            "payload": '{"active": true}',
+            "data": b"\x00data",
+        }
+    ]
+    await adapter.disconnect()
+
 
 def test_sqlite_dialect_quoting_and_placeholders():
     dialect = SQLiteDialect()

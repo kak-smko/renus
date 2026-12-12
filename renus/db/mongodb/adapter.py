@@ -38,6 +38,91 @@ except ImportError:
     ReturnDocument = None
     PyMongoDuplicateKeyError = None
 
+try:
+    from bson import (
+        Binary,
+        Code,
+        DBRef,
+        Decimal128,
+        Int64,
+        MaxKey,
+        MinKey,
+        ObjectId,
+        Regex,
+        Timestamp,
+    )
+    from bson.json_util import (
+        CANONICAL_JSON_OPTIONS as BSON_BACKUP_JSON_OPTIONS,
+        dumps as bson_json_dumps,
+        loads as bson_json_loads,
+    )
+
+    _BSON_BACKUP_TYPES: tuple[type, ...] = (
+        Binary,
+        Code,
+        DBRef,
+        Decimal128,
+        Int64,
+        MaxKey,
+        MinKey,
+        ObjectId,
+        Regex,
+        Timestamp,
+    )
+except ImportError:
+    BSON_BACKUP_JSON_OPTIONS = None
+    bson_json_dumps = None
+    bson_json_loads = None
+    _BSON_BACKUP_TYPES = ()
+
+
+def _encode_mongo_backup_value(value: Any) -> Any:
+    """Wrap BSON values in canonical Extended JSON for portable backups."""
+    if _BSON_BACKUP_TYPES and isinstance(value, _BSON_BACKUP_TYPES):
+        assert bson_json_dumps is not None
+        return {
+            "$renus_bson": bson_json_dumps(
+                value, json_options=BSON_BACKUP_JSON_OPTIONS
+            )
+        }
+    if isinstance(value, dict):
+        encoded = {
+            str(key): _encode_mongo_backup_value(item)
+            for key, item in value.items()
+        }
+        if len(encoded) == 1 and "$renus_bson" in encoded:
+            return {"$renus_bson_document": list(encoded.items())}
+        if len(encoded) == 1 and "$renus_bson_document" in encoded:
+            return {"$renus_bson_document": list(encoded.items())}
+        return encoded
+    if isinstance(value, (list, tuple, set)):
+        return [_encode_mongo_backup_value(item) for item in value]
+    return value
+
+
+def _decode_mongo_backup_value(value: Any) -> Any:
+    """Restore BSON values wrapped by :func:`_encode_mongo_backup_value`."""
+    if isinstance(value, dict):
+        if len(value) == 1 and "$renus_bson_document" in value:
+            return {
+                key: _decode_mongo_backup_value(item)
+                for key, item in value["$renus_bson_document"]
+            }
+        if (
+            "$renus_bson" in value
+            and len(value) == 1
+            and bson_json_loads is not None
+        ):
+            return bson_json_loads(
+                value["$renus_bson"], json_options=BSON_BACKUP_JSON_OPTIONS
+            )
+        return {
+            key: _decode_mongo_backup_value(item) for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_decode_mongo_backup_value(item) for item in value]
+    return value
+
 
 DEFAULT_MAX_POOL = 100
 DEFAULT_MIN_POOL = 10
@@ -727,7 +812,9 @@ class MongoDBAdapter(AsyncDatabaseAdapter):
                     docs = await cursor.to_list(length=page_size)
                     if not docs:
                         break
-                    writer.write_rows([dict(d) for d in docs])
+                    writer.write_rows(
+                        [_encode_mongo_backup_value(dict(doc)) for doc in docs]
+                    )
                     total += len(docs)
                     if len(docs) < page_size:
                         break
@@ -773,7 +860,7 @@ class MongoDBAdapter(AsyncDatabaseAdapter):
 
             with await asyncio.to_thread(_open_dump) as raw:
                 for page in load_rows_pages(raw, batch_size=chunk_size):
-                    docs = [r for r in page if r]
+                    docs = [_decode_mongo_backup_value(row) for row in page if row]
                     if not docs:
                         continue
                     await self._mongo_db[table].insert_many(docs)

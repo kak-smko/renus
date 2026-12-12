@@ -80,8 +80,9 @@ Renus encodes values that JSON does not represent directly:
 | Renus `ID` | `{"$id": ...}` |
 | `bytes` and `bytearray` | `{"$binary": {"base64": ..., "subType": "00"}}` |
 | enum value | `{"$enum": ...}` |
+| MongoDB BSON values (such as `ObjectId`, `Decimal128`, and `Binary`) | Canonical Extended JSON wrapped in a Renus BSON marker |
 
-Nested dictionaries and sequences are encoded recursively. Values that cannot be converted to a JSON-safe representation raise `TypeError` during backup.
+Nested dictionaries and sequences are encoded recursively. MongoDB restores BSON values to their original BSON types, including `_id` values and nested `ObjectId` values. Values that cannot be converted to a JSON-safe representation raise `TypeError` during backup.
 
 The JSON files are portable between the built-in SQL and MongoDB adapters when their stored field values are supported by the backup encoder. Keep backup files protected: they contain application data and are not encrypted by Renus.
 

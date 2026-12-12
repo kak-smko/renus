@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from renus import __version__ as renus_version
-from renus.db import Database, SQLiteAdapter, register_adapter
+from renus.db import Database, SQLiteAdapter
 
 from renus.commands.base import BaseCommand
 from renus.commands.help import Help, discover_commands
@@ -676,9 +676,10 @@ class TestDatabaseAndDbModel:
         conn.commit()
         conn.close()
 
-        Config._cache["database"] = SimpleNamespace(driver="sqlite", database=db_file)
-
-        register_adapter("sqlite", SQLiteAdapter)
+        Config._cache["database"] = SimpleNamespace(
+            driver=SQLiteAdapter({"database": db_file}),
+            database=db_file,
+        )
 
         backup_dir = str(tmp_path / "db_backup")
         backed_up = await backup_table_paginated("products", path=backup_dir, per_page=10)

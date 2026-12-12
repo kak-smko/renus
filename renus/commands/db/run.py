@@ -231,12 +231,7 @@ def resolve_driver(driver: str | None = None) -> str:
 
 def get_database(connection: str = "primary") -> Database:
     """Build a Database instance for the resolved driver."""
-    driver = resolve_driver()
-    config = Config("database")
-    factory = get_adapter(driver)
-    adapter = factory()
-    adapter.config = config
-    return Database(adapter)
+    return Database()
 
 async def get_tables() -> list[str]:
     """Return names of all tables in the database."""

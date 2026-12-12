@@ -664,7 +664,9 @@ class SQLAdapter(AsyncDatabaseAdapter):
                         columns = list(record.keys())
                         quoted_cols = ", ".join(self.dialect.quote(c) for c in columns)
                         placeholders = self.dialect.placeholders(len(columns))
-                        params = tuple(record[c] for c in columns)
+                        params = tuple(
+                            self.dialect.encode_value(record[c]) for c in columns
+                        )
                         sql = (
                             f"INSERT INTO {self.dialect.quote(table)} ({quoted_cols}) "
                             f"VALUES ({placeholders});"

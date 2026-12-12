@@ -29,7 +29,11 @@ from renus.db import (
     UpdateMany,
 )
 
-from renus.db.mongodb.adapter import MongoTransactionContext
+from renus.db.mongodb.adapter import (
+    MongoTransactionContext,
+    _decode_mongo_backup_value,
+    _encode_mongo_backup_value,
+)
 from renus.db.mongodb.compiler import MongoCompiledQuery, MongoCompiler
 
 
@@ -240,6 +244,42 @@ def test_mongo_compiler_mutations():
     coll, op, filt, _ = compiler.compile_mutation(del_many)
     assert op == "delete_many"
     assert filt["active"] is False
+
+
+def test_mongodb_backup_round_trips_bson_values():
+    bson = pytest.importorskip("bson")
+    from renus.db.core.backup import dump_rows, load_rows
+
+    object_id = bson.ObjectId("507f1f77bcf86cd799439011")
+    source = {
+        "_id": object_id,
+        "nested": {"refs": [object_id]},
+        "decimal": bson.Decimal128("123.45"),
+        "binary": bson.Binary(b"data", subtype=4),
+        "long": bson.Int64(2**40),
+        "regex": bson.Regex("^renus", "im"),
+        "timestamp": bson.Timestamp(123, 4),
+        "ref": bson.DBRef("records", object_id),
+        "min": bson.MinKey(),
+        "max": bson.MaxKey(),
+    }
+
+    backup_rows = [_encode_mongo_backup_value(source)]
+    restored = _decode_mongo_backup_value(load_rows(dump_rows(backup_rows))[0])
+
+    assert restored["_id"] == object_id
+    assert isinstance(restored["_id"], bson.ObjectId)
+    assert restored["nested"]["refs"] == [object_id]
+    assert isinstance(restored["decimal"], bson.Decimal128)
+    assert str(restored["decimal"]) == "123.45"
+    assert isinstance(restored["binary"], bson.Binary)
+    assert restored["binary"].subtype == 4
+    assert isinstance(restored["long"], bson.Int64)
+    assert isinstance(restored["regex"], bson.Regex)
+    assert isinstance(restored["timestamp"], bson.Timestamp)
+    assert isinstance(restored["ref"], bson.DBRef)
+    assert isinstance(restored["min"], bson.MinKey)
+    assert isinstance(restored["max"], bson.MaxKey)
 
 
 def test_mongodb_adapter_capabilities():
